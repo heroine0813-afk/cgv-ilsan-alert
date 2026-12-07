@@ -31,13 +31,30 @@ permissions:
 
 jobs:
   monitor:
-    runs-on: ubuntu-latest
+    runs-on: self-hosted
     timeout-minutes: 5
 
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: C:\actions-runner-cgv\ms-playwright
+
     steps:
+      - name: Configure Windows tool PATH
+        shell: powershell
+        run: |
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          @(
+            'C:\Program Files\nodejs',
+            'C:\Program Files\Git\cmd',
+            'C:\Program Files\GitHub CLI'
+          ) | ForEach-Object {
+            if (Test-Path $_) {
+              [System.IO.File]::AppendAllText($env:GITHUB_PATH, "$_`n", $utf8NoBom)
+            }
+          }
+
       - name: Resolve configuration and KST cutoff guard
         id: config
-        shell: bash
+        shell: powershell
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_TARGET_DATE: ${{ inputs.target_date }}
@@ -45,66 +62,61 @@ jobs:
           INPUT_HALL_KEYWORDS: ${{ inputs.hall_keywords }}
           CUTOFF_KST: '2026-12-24T00:00:00+09:00'
         run: |
-          TARGET_DATE="${INPUT_TARGET_DATE:-20261225}"
-          MOVIE_KEYWORD="${INPUT_MOVIE_KEYWORD:-둠스데이}"
-          HALL_KEYWORDS="${INPUT_HALL_KEYWORDS:-SCREENX,5관}"
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          $targetDate = if ([string]::IsNullOrWhiteSpace($env:INPUT_TARGET_DATE)) { '20261225' } else { $env:INPUT_TARGET_DATE.Trim() }
+          $movieKeyword = if ([string]::IsNullOrWhiteSpace($env:INPUT_MOVIE_KEYWORD)) { '둠스데이' } else { $env:INPUT_MOVIE_KEYWORD.Trim() }
+          $hallKeywords = if ([string]::IsNullOrWhiteSpace($env:INPUT_HALL_KEYWORDS)) { 'SCREENX,5관' } else { $env:INPUT_HALL_KEYWORDS.Trim() }
 
-          echo "target_date=${TARGET_DATE}" >> "$GITHUB_OUTPUT"
-          echo "movie_keyword=${MOVIE_KEYWORD}" >> "$GITHUB_OUTPUT"
-          echo "hall_keywords=${HALL_KEYWORDS}" >> "$GITHUB_OUTPUT"
+          [System.IO.File]::AppendAllText($env:GITHUB_OUTPUT, "target_date=$targetDate`n", $utf8NoBom)
+          [System.IO.File]::AppendAllText($env:GITHUB_OUTPUT, "movie_keyword=$movieKeyword`n", $utf8NoBom)
+          [System.IO.File]::AppendAllText($env:GITHUB_OUTPUT, "hall_keywords=$hallKeywords`n", $utf8NoBom)
 
-          CUTOFF_REACHED="false"
-          if [ "$EVENT_NAME" = "schedule" ]; then
-            NOW_EPOCH=$(date -u +%s)
-            CUTOFF_EPOCH=$(date -u -d "$CUTOFF_KST" +%s)
-            if [ "$NOW_EPOCH" -ge "$CUTOFF_EPOCH" ]; then
-              echo "KST cutoff ($CUTOFF_KST) reached on scheduled run."
-              CUTOFF_REACHED="true"
-            fi
-          fi
-          echo "cutoff_reached=${CUTOFF_REACHED}" >> "$GITHUB_OUTPUT"
+          $cutoffReached = 'false'
+          if ($env:EVENT_NAME -eq 'schedule') {
+            $nowUtc = [DateTimeOffset]::UtcNow
+            $cutoff = [DateTimeOffset]::Parse($env:CUTOFF_KST)
+            if ($nowUtc -ge $cutoff) {
+              Write-Host "KST cutoff ($env:CUTOFF_KST) reached on scheduled run."
+              $cutoffReached = 'true'
+            }
+          }
+          [System.IO.File]::AppendAllText($env:GITHUB_OUTPUT, "cutoff_reached=$cutoffReached`n", $utf8NoBom)
 
       - name: Auto-disable workflow after KST cutoff
         if: github.event_name == 'schedule' && steps.config.outputs.cutoff_reached == 'true'
+        shell: powershell
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          echo "Disabling workflow because KST 2026-12-24 00:00 cutoff has passed."
-          gh api \
-            --method PUT \
-            -H "Accept: application/vnd.github+json" \
+          Write-Host "Disabling workflow because KST 2026-12-24 00:00 cutoff has passed."
+          gh.exe api `
+            --method PUT `
+            -H "Accept: application/vnd.github+json" `
             "/repos/${{ github.repository }}/actions/workflows/monitor.yml/disable"
 
       - name: Checkout repository
         if: steps.config.outputs.cutoff_reached != 'true'
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        if: steps.config.outputs.cutoff_reached != 'true'
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: 'npm'
-
       - name: Install dependencies
         if: steps.config.outputs.cutoff_reached != 'true'
-        run: npm ci
+        shell: powershell
+        run: |
+          if (-not (Test-Path 'node_modules\playwright')) {
+            npm.cmd ci
+          } else {
+            Write-Host "Dependencies already present in workspace."
+          }
 
-      - name: Cache Playwright browsers
-        id: playwright-cache
+      - name: Ensure Playwright Chromium is installed
         if: steps.config.outputs.cutoff_reached != 'true'
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-
-      - name: Install Playwright Chromium
-        if: steps.config.outputs.cutoff_reached != 'true' && steps.playwright-cache.outputs.cache-hit != 'true'
-        run: npx playwright install --with-deps chromium
-
-      - name: Install Playwright OS dependencies (when browser cached)
-        if: steps.config.outputs.cutoff_reached != 'true' && steps.playwright-cache.outputs.cache-hit == 'true'
-        run: npx playwright install-deps chromium
+        shell: powershell
+        run: |
+          if (-not (Test-Path $env:PLAYWRIGHT_BROWSERS_PATH) -or ((Get-ChildItem $env:PLAYWRIGHT_BROWSERS_PATH -ErrorAction SilentlyContinue).Count -eq 0)) {
+            npx.cmd playwright install chromium
+          } else {
+            Write-Host "Playwright Chromium already cached at $env:PLAYWRIGHT_BROWSERS_PATH"
+          }
 
       - name: Restore preparing-alert deduplication state
         if: steps.config.outputs.cutoff_reached != 'true'
@@ -118,6 +130,7 @@ jobs:
       - name: Run CGV Ilsan SCREENX monitor
         id: monitor
         if: steps.config.outputs.cutoff_reached != 'true'
+        shell: powershell
         env:
           TARGET_DATE: ${{ steps.config.outputs.target_date }}
           MOVIE_KEYWORD: ${{ steps.config.outputs.movie_keyword }}
@@ -126,7 +139,9 @@ jobs:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           CUTOFF_KST: '2026-12-24T00:00:00+09:00'
           STATE_FILE: .state/alert-state.json
-        run: node src/monitor.mjs
+        run: |
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          node.exe src/monitor.mjs
 
       - name: Save preparing-alert deduplication state
         if: steps.config.outputs.cutoff_reached != 'true' && steps.monitor.outputs.state_changed == 'true'
@@ -137,11 +152,12 @@ jobs:
 
       - name: Auto-disable workflow after real booking open
         if: github.event_name != 'workflow_dispatch' && steps.monitor.outputs.should_disable == 'true'
+        shell: powershell
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          echo "Disabling workflow automatically (reason: ${{ steps.monitor.outputs.disable_reason }})."
-          gh api \
-            --method PUT \
-            -H "Accept: application/vnd.github+json" \
+          Write-Host "Disabling workflow automatically (reason: ${{ steps.monitor.outputs.disable_reason }})."
+          gh.exe api `
+            --method PUT `
+            -H "Accept: application/vnd.github+json" `
             "/repos/${{ github.repository }}/actions/workflows/monitor.yml/disable"
