@@ -44,3 +44,11 @@ DRY_RUN=true TARGET_DATE=20261216 node src/monitor.mjs
 ### 3. 수동 워크플로우 테스트 (`workflow_dispatch`)
 
 GitHub Actions 탭에서 **CGV Ilsan SCREENX Monitor → Run workflow**를 선택하고 `target_date`를 입력(예: `20261216`)하여 실행할 수 있습니다. 수동 실행에서는 워크플로우가 자동 비활성화되지 않습니다.
+
+### 4. 참고: CGV 해외/클라우드 IP 차단(HTTP 403) 대응
+
+CGV(`cgv.co.kr`)는 Cloudflare WAF 정책으로 인해 GitHub Actions 기본 러너(`ubuntu-latest`, 해외 Azure 데이터센터 IP)의 접속을 HTTP 403으로 차단할 수 있습니다. 이 경우 아래 두 가지 공식 방법 중 하나로 한국 IP 환경에서 실행할 수 있습니다.
+
+1. **GitHub Actions Self-Hosted Runner (권장)**: 한국 IP의 PC/서버/NAS에 GitHub Actions Self-Hosted Runner를 등록하고 `.github/workflows/monitor.yml`의 `runs-on: ubuntu-latest`를 `runs-on: self-hosted`로 변경
+2. **로컬 스케줄러(Windows 작업 스케줄러 / cron)**: 한국 IP 로컬 머신에서 5분마다 `node src/monitor.mjs` 실행
+

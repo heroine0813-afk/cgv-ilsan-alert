@@ -100,10 +100,13 @@ export async function runMonitor(env = process.env, now = new Date()) {
   );
 
   if (result.status === 'BLOCKED') {
-    console.warn(`[WARN] ${result.reason}. Skipping this cycle without sending alert.`);
+    console.warn(`[WARN] ${result.reason}`);
     setGithubOutput('status', 'BLOCKED');
     setGithubOutput('state_changed', 'false');
     setGithubOutput('should_disable', 'false');
+    if (isManualDispatch || parseBool(env.FAIL_ON_BLOCKED, false)) {
+      throw new Error(result.reason);
+    }
     return { status: 'BLOCKED', stateChanged: false, shouldDisable: false };
   }
 

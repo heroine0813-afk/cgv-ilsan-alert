@@ -323,10 +323,15 @@ export async function checkCgvIlsan({
       }
     }
 
-    if (challengeDetected) {
+    const isWafBlocked =
+      challengeDetected ||
+      gotoStatus === 403 ||
+      /비정상적으로\s*CGV에\s*접속|이용이\s*제한되었어요/.test(bodyPreview);
+
+    if (isWafBlocked) {
       return {
         status: 'BLOCKED',
-        reason: 'Cloudflare/Turnstile challenge detected on initial load',
+        reason: `CGV access restricted by Cloudflare/WAF (HTTP ${gotoStatus ?? 'unknown'}). GitHub-hosted overseas datacenter IPs are blocked by CGV; use a Korean IP (e.g. self-hosted runner or local scheduler).`,
         targetDate,
         availableDates,
         screenings: [],
@@ -432,10 +437,10 @@ export async function checkCgvIlsan({
         `[DIAG] directFetch: http=${directFetch.status}, ok=${directFetch.ok}, statusCode=${directFetch.statusCode}, dataLen=${Array.isArray(directFetch.data) ? directFetch.data.length : 'null'}, preview="${(directFetch.textPreview || '').replace(/\s+/g, ' ')}"`
       );
 
-      if (directFetch.challenge) {
+      if (directFetch.challenge || directFetch.status === 403) {
         return {
           status: 'BLOCKED',
-          reason: 'Cloudflare/Turnstile challenge detected on schedule API',
+          reason: `CGV schedule API restricted (HTTP ${directFetch.status}).`,
           targetDate,
           availableDates,
           screenings: [],
