@@ -1,0 +1,14 @@
+{
+  "name": "cgv-ilsan-alert",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "CGV Ilsan SCREENX(5관) booking open monitor with Discord webhook notifications",
+  "scripts": {
+    "check": "node src/monitor.mjs",
+    "test": "node --test test/unit.test.mjs"
+  },
+  "dependencies": {
+    "playwright": "^1.52.0"
+  }
+}

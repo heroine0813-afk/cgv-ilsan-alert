@@ -1,0 +1,147 @@
+name: CGV Ilsan SCREENX Monitor
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+    inputs:
+      target_date:
+        description: '감시할 날짜 (YYYYMMDD, 기본값: 20261225)'
+        required: false
+        default: '20261225'
+        type: string
+      movie_keyword:
+        description: '영화명 키워드 (기본값: 둠스데이)'
+        required: false
+        default: '둠스데이'
+        type: string
+      hall_keywords:
+        description: '상영관 키워드 쉼표 구분 (기본값: SCREENX,5관)'
+        required: false
+        default: 'SCREENX,5관'
+        type: string
+
+concurrency:
+  group: cgv-ilsan-screenx-monitor
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Resolve configuration and KST cutoff guard
+        id: config
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TARGET_DATE: ${{ inputs.target_date }}
+          INPUT_MOVIE_KEYWORD: ${{ inputs.movie_keyword }}
+          INPUT_HALL_KEYWORDS: ${{ inputs.hall_keywords }}
+          CUTOFF_KST: '2026-12-24T00:00:00+09:00'
+        run: |
+          TARGET_DATE="${INPUT_TARGET_DATE:-20261225}"
+          MOVIE_KEYWORD="${INPUT_MOVIE_KEYWORD:-둠스데이}"
+          HALL_KEYWORDS="${INPUT_HALL_KEYWORDS:-SCREENX,5관}"
+
+          echo "target_date=${TARGET_DATE}" >> "$GITHUB_OUTPUT"
+          echo "movie_keyword=${MOVIE_KEYWORD}" >> "$GITHUB_OUTPUT"
+          echo "hall_keywords=${HALL_KEYWORDS}" >> "$GITHUB_OUTPUT"
+
+          CUTOFF_REACHED="false"
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            NOW_EPOCH=$(date -u +%s)
+            CUTOFF_EPOCH=$(date -u -d "$CUTOFF_KST" +%s)
+            if [ "$NOW_EPOCH" -ge "$CUTOFF_EPOCH" ]; then
+              echo "KST cutoff ($CUTOFF_KST) reached on scheduled run."
+              CUTOFF_REACHED="true"
+            fi
+          fi
+          echo "cutoff_reached=${CUTOFF_REACHED}" >> "$GITHUB_OUTPUT"
+
+      - name: Auto-disable workflow after KST cutoff
+        if: github.event_name == 'schedule' && steps.config.outputs.cutoff_reached == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "Disabling workflow because KST 2026-12-24 00:00 cutoff has passed."
+          gh api \
+            --method PUT \
+            -H "Accept: application/vnd.github+json" \
+            "/repos/${{ github.repository }}/actions/workflows/monitor.yml/disable"
+
+      - name: Checkout repository
+        if: steps.config.outputs.cutoff_reached != 'true'
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        if: steps.config.outputs.cutoff_reached != 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        if: steps.config.outputs.cutoff_reached != 'true'
+        run: npm ci
+
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        if: steps.config.outputs.cutoff_reached != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Install Playwright Chromium
+        if: steps.config.outputs.cutoff_reached != 'true' && steps.playwright-cache.outputs.cache-hit != 'true'
+        run: npx playwright install --with-deps chromium
+
+      - name: Install Playwright OS dependencies (when browser cached)
+        if: steps.config.outputs.cutoff_reached != 'true' && steps.playwright-cache.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium
+
+      - name: Restore preparing-alert deduplication state
+        if: steps.config.outputs.cutoff_reached != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: .state
+          key: cgv-alert-state-${{ steps.config.outputs.target_date }}-${{ github.run_id }}
+          restore-keys: |
+            cgv-alert-state-${{ steps.config.outputs.target_date }}-
+
+      - name: Run CGV Ilsan SCREENX monitor
+        id: monitor
+        if: steps.config.outputs.cutoff_reached != 'true'
+        env:
+          TARGET_DATE: ${{ steps.config.outputs.target_date }}
+          MOVIE_KEYWORD: ${{ steps.config.outputs.movie_keyword }}
+          HALL_KEYWORDS: ${{ steps.config.outputs.hall_keywords }}
+          EVENT_NAME: ${{ github.event_name }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          CUTOFF_KST: '2026-12-24T00:00:00+09:00'
+          STATE_FILE: .state/alert-state.json
+        run: node src/monitor.mjs
+
+      - name: Save preparing-alert deduplication state
+        if: steps.config.outputs.cutoff_reached != 'true' && steps.monitor.outputs.state_changed == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .state
+          key: cgv-alert-state-${{ steps.config.outputs.target_date }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Auto-disable workflow after real booking open
+        if: github.event_name != 'workflow_dispatch' && steps.monitor.outputs.should_disable == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "Disabling workflow automatically (reason: ${{ steps.monitor.outputs.disable_reason }})."
+          gh api \
+            --method PUT \
+            -H "Accept: application/vnd.github+json" \
+            "/repos/${{ github.repository }}/actions/workflows/monitor.yml/disable"
