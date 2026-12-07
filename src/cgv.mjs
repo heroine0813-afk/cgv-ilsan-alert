@@ -259,8 +259,10 @@ export async function checkCgvIlsan({
     const page = await context.newPage();
 
     let availableDates = [];
+    let availableDatesStatus = null;
     let capturedTargetApiData = null;
     let challengeDetected = false;
+    const apiStatuses = [];
 
     page.on('response', async (res) => {
       const url = res.url();
@@ -269,13 +271,20 @@ export async function checkCgvIlsan({
         challengeDetected = true;
       }
 
-      if (url.includes('/api/v1/booking/searchSiteScnscYmdListBySite') && res.ok()) {
-        try {
-          const json = await res.json();
-          if (Array.isArray(json?.data)) {
-            availableDates = json.data.map((d) => String(d.scnYmd)).filter(Boolean);
-          }
-        } catch {}
+      if (url.includes('cgv.co.kr/api/')) {
+        apiStatuses.push(`${res.status()} ${url.split('?')[0].replace('https://cgv.co.kr', '')}`);
+      }
+
+      if (url.includes('/api/v1/booking/searchSiteScnscYmdListBySite')) {
+        availableDatesStatus = res.status();
+        if (res.ok()) {
+          try {
+            const json = await res.json();
+            if (Array.isArray(json?.data)) {
+              availableDates = json.data.map((d) => String(d.scnYmd)).filter(Boolean);
+            }
+          } catch {}
+        }
       }
 
       if (url.includes('/api/v1/booking/searchMovScnInfo') && url.includes(`scnYmd=${targetDate}`) && res.ok()) {
@@ -288,8 +297,31 @@ export async function checkCgvIlsan({
       }
     });
 
-    await page.goto(pageUrl, { waitUntil: 'networkidle', timeout: timeoutMs }).catch(() => {});
-    await page.waitForTimeout(2000);
+    let gotoStatus = null;
+    let gotoError = null;
+    try {
+      const resp = await page.goto(pageUrl, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+      gotoStatus = resp ? resp.status() : null;
+      await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+    } catch (e) {
+      gotoError = e.message;
+    }
+    await page.waitForTimeout(2500);
+
+    const pageTitle = await page.title().catch(() => '');
+    const finalUrl = page.url();
+    const bodyPreview = await page
+      .evaluate(() => (document.body?.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 220))
+      .catch(() => '');
+    console.log(
+      `[DIAG] gotoStatus=${gotoStatus}, gotoError=${gotoError || 'none'}, finalUrl=${finalUrl}, title="${pageTitle}", datesStatus=${availableDatesStatus}, datesCount=${availableDates.length}, apiCalls=${apiStatuses.length}`
+    );
+    if (availableDates.length === 0) {
+      console.log(`[DIAG] bodyPreview="${bodyPreview}"`);
+      if (apiStatuses.length > 0) {
+        console.log(`[DIAG] apiStatuses=${apiStatuses.slice(0, 10).join(', ')}`);
+      }
+    }
 
     if (challengeDetected) {
       return {
@@ -378,15 +410,26 @@ export async function checkCgvIlsan({
           if (cf === 'challenge') {
             return { ok: false, challenge: true, status: res.status };
           }
-          const json = await res.json().catch(() => null);
+          const text = await res.text().catch(() => '');
+          let json = null;
+          try {
+            json = JSON.parse(text);
+          } catch {}
           return {
             ok: res.ok,
             challenge: false,
             status: res.status,
+            statusCode: json?.statusCode ?? null,
+            statusMessage: json?.statusMessage ?? null,
             data: Array.isArray(json?.data) ? json.data : null,
+            textPreview: text.slice(0, 160),
           };
         },
         { co: coCd, site: siteNo, ymd: targetDate }
+      );
+
+      console.log(
+        `[DIAG] directFetch: http=${directFetch.status}, ok=${directFetch.ok}, statusCode=${directFetch.statusCode}, dataLen=${Array.isArray(directFetch.data) ? directFetch.data.length : 'null'}, preview="${(directFetch.textPreview || '').replace(/\s+/g, ' ')}"`
       );
 
       if (directFetch.challenge) {
